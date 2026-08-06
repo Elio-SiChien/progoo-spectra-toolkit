@@ -20,12 +20,45 @@ import argparse
 import sys
 
 
+HEADER_PATTERNS = {
+    "note": ["备注"],
+    "wavelength": ["中心波长"],
+    "reflectance": ["反射率"],
+}
+
+
 def parse_args():
     parser = argparse.ArgumentParser(description="从 Progoo 原始 Excel 提取光谱数据")
     parser.add_argument("--input", type=str, help="输入文件路径（单个 .xls 文件）")
     parser.add_argument("--output-dir", type=str, default=None, help="输出目录（默认与输入文件同目录）")
     parser.add_argument("--suffix", type=str, default="_extracted", help="输出文件后缀 (默认 _extracted)")
     return parser.parse_args()
+
+
+def find_matching_col(columns, patterns):
+    for col in columns:
+        col_text = str(col).strip()
+        if any(pattern in col_text for pattern in patterns):
+            return col_text
+    return None
+
+
+def build_data_frame(raw_df):
+    if raw_df.shape[0] < 2:
+        raise ValueError("文件行数不足（至少需要 2 行表头）")
+
+    for header_row in (0, 1):
+        col_names = [str(v).strip() for v in raw_df.iloc[header_row, :].values]
+        note_col = find_matching_col(col_names, HEADER_PATTERNS["note"])
+        wave_col = find_matching_col(col_names, HEADER_PATTERNS["wavelength"])
+        refl_col = find_matching_col(col_names, HEADER_PATTERNS["reflectance"])
+        if note_col and wave_col and refl_col:
+            data_df = raw_df.iloc[header_row + 1:].copy()
+            data_df.columns = col_names
+            return data_df, col_names
+
+    fallback_col_names = [str(v).strip() for v in raw_df.iloc[1, :].values]
+    raise KeyError("动态列名匹配失败。\n可用列名: " + str(fallback_col_names))
 
 
 def extract_spectra(input_path, output_dir=None, suffix="_extracted"):
@@ -46,23 +79,16 @@ def extract_spectra(input_path, output_dir=None, suffix="_extracted"):
     except Exception as e:
         raise ValueError(f"无法读取文件 {input_path}: {e}")
 
-    if df.shape[0] < 2:
-        raise ValueError(f"文件 {input_path} 行数不足（至少需要 2 行表头）")
-
-    # 第 1 行 (index 1) 作为列名
-    col_names = [str(v).strip() for v in df.iloc[1, :].values]
-    # 数据从第 2 行 (index 2) 开始
-    data_df = df.iloc[2:].copy()
-    data_df.columns = col_names
+    data_df, col_names = build_data_frame(df)
 
     # --- 动态选列（软编码核心） ---
-    note_col = next((c for c in data_df.columns if "备注" in c), None)
+    note_col = find_matching_col(data_df.columns, HEADER_PATTERNS["note"])
 
     # 中心波长：可能列名是 "中心波长" 或 "中心波长(原始)" 等
-    wave_col = next((c for c in data_df.columns if "中心波长" in c), None)
+    wave_col = find_matching_col(data_df.columns, HEADER_PATTERNS["wavelength"])
 
     # 反射率：可能列名是 "反射率" 或 "反射率(原始)" 等
-    refl_col = next((c for c in data_df.columns if "反射率" in c), None)
+    refl_col = find_matching_col(data_df.columns, HEADER_PATTERNS["reflectance"])
 
     # 安全处理：未匹配到时打印可用列名供排查
     errors = []
